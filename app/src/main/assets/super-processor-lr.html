@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Super Processor L/R</title>
+<style>
+  :root { --bg:#0d1117; --card:#161b22; --sub:#10151c; --line:#2a313c; --txt:#e6edf3; --muted:#8b949e; --green:#22c55e; --yellow:#f59e0b; --red:#ef4444; }
+  * { box-sizing:border-box; font-family:system-ui,-apple-system,sans-serif; }
+  body { margin:0; padding:12px; background:var(--bg); color:var(--txt); }
+  h1 { font-size:16px; margin:0 0 8px; }
+  h2 { font-size:14px; margin:0 0 6px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px; margin-bottom:10px; }
+  .row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  button,label.btn,input[type="text"] { background:#21262d; color:var(--txt); border:1px solid var(--line); border-radius:8px; padding:7px 10px; font-size:12px; }
+  button,label.btn { cursor:pointer; }
+  button.active { background:#14532d; border-color:var(--green); color:#bbf7d0; }
+  input[type="text"] { flex:1; min-width:180px; }
+  input[type="file"] { display:none; }
+  audio { width:100%; margin-top:8px; height:36px; }
+  .status { font-size:11px; color:var(--muted); margin-top:6px; line-height:1.4; }
+  .playlist { max-height:150px; overflow-y:auto; margin-top:8px; border:1px solid var(--line); border-radius:8px; background:var(--sub); }
+  .track { width:100%; text-align:left; border:0; border-bottom:1px solid #1d232c; border-radius:0; background:transparent; padding:7px 9px; font-size:12px; color:var(--txt); }
+  .track:last-child { border-bottom:0; }
+  .track.playing { background:#14532d; color:#bbf7d0; font-weight:600; }
+  .yt-wrap { display:none; margin-top:8px; position:relative; padding-top:56.25%; border-radius:8px; overflow:hidden; background:#000; }
+  .yt-wrap iframe { position:absolute; inset:0; width:100%; height:100%; border:0; }
+  .vu-row { display:grid; grid-template-columns:38px 1fr; gap:6px; align-items:center; margin:5px 0; }
+  .leds { display:grid; grid-template-columns:repeat(16,1fr); gap:3px; }
+  .led { height:12px; border-radius:2px; background:#232832; }
+  .led.on-g { background:var(--green); }
+  .led.on-y { background:var(--yellow); }
+  .led.on-r { background:var(--red); }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  @media (max-width:720px) { .grid { grid-template-columns:1fr; } }
+  .mod { border:1px solid var(--line); border-radius:8px; padding:8px; margin-top:8px; background:var(--sub); }
+  .mod-head { display:flex; justify-content:space-between; align-items:center; font-size:12.5px; font-weight:600; margin-bottom:4px; }
+  .ctrl { display:grid; grid-template-columns:98px 1fr 56px; gap:6px; align-items:center; font-size:11px; color:var(--muted); margin:4px 0; }
+  .ctrl input[type="range"] { width:100%; accent-color:var(--green); }
+  .val { text-align:right; color:var(--txt); font-variant-numeric:tabular-nums; }
+  .toggle { font-size:11px; padding:3px 9px; border-radius:999px; }
+  .toggle.on { background:#14532d; border-color:var(--green); color:#bbf7d0; }
+  .toggle.off { background:#3b1d1d; border-color:#7f1d1d; color:#fecaca; }
+</style>
+</head>
+<body>
+  <h1>Super Processor L/R (Folder + YouTube + DSP Native Bridge)</h1>
+  <div class="card">
+    <div class="row">
+      <label class="btn">Pilih Folder Musik<input id="folderInput" type="file" webkitdirectory directory multiple accept="audio/*" /></label>
+      <label class="btn">Pilih File Audio<input id="fileInput" type="file" multiple accept="audio/*" /></label>
+      <button id="prevBtn">Prev</button><button id="nextBtn">Next</button>
+      <button id="modeBtn" class="active">Mode: SPLIT (L / R)</button><button id="bypassBtn">Master DSP: ON</button>
+    </div>
+    <div class="row" style="margin-top:8px;">
+      <input id="ytUrl" type="text" placeholder="Tempel link YouTube (youtube.com / youtu.be / shorts)..." />
+      <button id="ytPlayBtn">Putar YouTube</button><button id="ytCloseBtn">Tutup YT</button><button id="captureTabBtn">Tangkap Tab YT: OFF</button>
+    </div>
+    <div id="statusText" class="status">Menyiapkan mesin DSP...</div>
+    <div id="routeText" class="status" style="color:#86efac;">Jalur Output: Menunggu deteksi...</div>
+    <audio id="player" controls crossorigin="anonymous"></audio>
+    <div id="ytWrap" class="yt-wrap"><iframe id="ytFrame" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>
+    <div id="playlistBox" class="playlist" style="display:none;"></div>
+  </div>
+  <div class="card">
+    <div class="row">
+      <button data-preset="flat">Flat</button><button data-preset="balanced">Imbang L+R</button>
+      <button data-preset="lVokRSub">L: Vokal | R: Sub</button><button data-preset="lSubRVok">L: Sub | R: Vokal</button>
+      <button id="saveUserBtn">Simpan Setelan</button><button id="loadUserBtn">Muat Setelan</button>
+    </div>
+  </div>
+  <div class="card">
+    <div class="vu-row"><strong>CH L</strong><div id="vuL" class="leds"></div></div>
+    <div class="vu-row"><strong>CH R</strong><div id="vuR" class="leds"></div></div>
+  </div>
+  <div class="grid"><div class="card" id="panelL"></div><div class="card" id="panelR"></div></div>
+<script>
+const STORAGE_KEY = "super_processor_lr_hybrid_v1";
+const AUDIO_EXT = /\.(mp3|flac|wav|m4a|ogg|aac|opus|webm)$/i;
+const hasNativeDsp = () => Boolean(window.AndroidDSP && typeof window.AndroidDSP.syncFromHtml === "function");
+const defaultCh = () => ({
+  gainOn:true, gainDb:0, filterOn:true, hpfHz:25, lpfHz:18500,
+  subOn:true, subHz:55, subDb:0, bassOn:true, bassHz:140, bassDb:0,
+  midOn:true, midHz:1300, midDb:0, highOn:true, highHz:9000, highDb:0,
+  dmsOn:true, dmsThresh:-16, dmsRatio:3, dmsMakeup:2, limOn:true, limThresh:-1
+});
+const state = { link:false, bypass:false, L:defaultCh(), R:defaultCh() };
+let playlist = [], currentIndex = -1, ctx = null;
+let tabStream = null, tabSrc = null, tabSplitter = null;
+const chains = { L:null, R:null }, peaks = { L:0, R:0 };
+const player = document.getElementById("player");
+const statusText = document.getElementById("statusText");
+const routeText = document.getElementById("routeText");
+const playlistBox = document.getElementById("playlistBox");
+const ytWrap = document.getElementById("ytWrap");
+const ytFrame = document.getElementById("ytFrame");
+
+function buildLeds(el) {
+  el.innerHTML = "";
+  const list = [];
+  for (let i=0; i<16; i++) { const d=document.createElement("div"); d.className="led"; el.appendChild(d); list.push(d); }
+  return list;
+}
+const ledsL = buildLeds(document.getElementById("vuL"));
+const ledsR = buildLeds(document.getElementById("vuR"));
+function paintLedBar(side,norm,leds) {
+  const clamped=Math.max(0,Math.min(1,norm||0)); peaks[side]=Math.max(clamped,peaks[side]-0.022);
+  const lit=Math.round(clamped*16), peakIdx=Math.round(peaks[side]*15);
+  for(let i=0;i<16;i++){ const on=i<lit||(peaks[side]>0.03&&i===peakIdx); leds[i].className="led"+(on?(i>=14?" on-r":i>=10?" on-y":" on-g"):""); }
+}
+window.onAndroidVu = function(leftNorm,rightNorm,routeLabel) {
+  paintLedBar("L",leftNorm,ledsL); paintLedBar("R",rightNorm,ledsR);
+  if(routeLabel) routeText.textContent="Jalur Output Android: "+routeLabel+" (DSP Native Aktif untuk Folder + YouTube)";
+};
+function createChannelChain() {
+  const gain=ctx.createGain(), hpf=ctx.createBiquadFilter(), lpf=ctx.createBiquadFilter();
+  const sub=ctx.createBiquadFilter(), bass=ctx.createBiquadFilter(), mid=ctx.createBiquadFilter(), high=ctx.createBiquadFilter();
+  hpf.type="highpass"; hpf.Q.value=0.707; lpf.type="lowpass"; lpf.Q.value=0.707;
+  sub.type="peaking"; sub.Q.value=1.25; bass.type="peaking"; bass.Q.value=1.1; mid.type="peaking"; mid.Q.value=1.0; high.type="highshelf";
+  const dms=ctx.createDynamicsCompressor(), dmsMakeup=ctx.createGain(), limiter=ctx.createDynamicsCompressor();
+  limiter.attack.value=0.002; limiter.release.value=0.06;
+  const analyser=ctx.createAnalyser(); analyser.fftSize=512;
+  gain.connect(hpf); hpf.connect(lpf); lpf.connect(sub); sub.connect(bass); bass.connect(mid); mid.connect(high);
+  high.connect(dms); dms.connect(dmsMakeup); dmsMakeup.connect(limiter); limiter.connect(analyser);
+  return {gain,hpf,lpf,sub,bass,mid,high,dms,dmsMakeup,limiter,analyser,buf:new Float32Array(512)};
+}
+function ensureAudio() {
+  if(hasNativeDsp()) return;
+  if(ctx){ if(ctx.state==="suspended") ctx.resume(); return; }
+  ctx=new (window.AudioContext||window.webkitAudioContext)();
+  const source=ctx.createMediaElementSource(player), splitter=ctx.createChannelSplitter(2), merger=ctx.createChannelMerger(2);
+  chains.L=createChannelChain(); chains.R=createChannelChain();
+  source.connect(splitter); splitter.connect(chains.L.gain,0); splitter.connect(chains.R.gain,1);
+  chains.L.analyser.connect(merger,0,0); chains.R.analyser.connect(merger,0,1); merger.connect(ctx.destination);
+  applyDsp(); requestAnimationFrame(drawBrowserVu);
+}
+const dbToLin = db => Math.pow(10,db/20);
+function applyBrowserChannel(side,s) {
+  const c=chains[side]; if(!c) return;
+  const off=state.bypass||hasNativeDsp();
+  c.gain.gain.value=!off&&s.gainOn?dbToLin(s.gainDb):1;
+  c.hpf.frequency.value=!off&&s.filterOn?s.hpfHz:10;
+  c.lpf.frequency.value=!off&&s.filterOn?s.lpfHz:22000;
+  c.sub.frequency.value=s.subHz; c.sub.gain.value=!off&&s.subOn?s.subDb:0;
+  c.bass.frequency.value=s.bassHz; c.bass.gain.value=!off&&s.bassOn?s.bassDb:0;
+  c.mid.frequency.value=s.midHz; c.mid.gain.value=!off&&s.midOn?s.midDb:0;
+  c.high.frequency.value=s.highHz; c.high.gain.value=!off&&s.highOn?s.highDb:0;
+  if(!off&&s.dmsOn){c.dms.threshold.value=s.dmsThresh;c.dms.ratio.value=s.dmsRatio;c.dmsMakeup.gain.value=dbToLin(s.dmsMakeup);}
+  else{c.dms.threshold.value=0;c.dms.ratio.value=1;c.dmsMakeup.gain.value=1;}
+  c.limiter.threshold.value=!off&&s.limOn?s.limThresh:0; c.limiter.ratio.value=!off&&s.limOn?20:1;
+}
+function applyDsp() {
+  if(hasNativeDsp()){window.AndroidDSP.syncFromHtml(JSON.stringify(state));return;}
+  applyBrowserChannel("L",state.L); applyBrowserChannel("R",state.link?state.L:state.R);
+}
+function drawBrowserVu() {
+  if(hasNativeDsp()) return;
+  [["L",ledsL],["R",ledsR]].forEach(([side,leds])=>{
+    const c=chains[side]; if(!c)return; c.analyser.getFloatTimeDomainData(c.buf);
+    let sum=0; for(let i=0;i<c.buf.length;i++)sum+=c.buf[i]*c.buf[i];
+    const rms=Math.sqrt(sum/c.buf.length), db=20*Math.log10(Math.max(rms,1e-4)); paintLedBar(side,(db+48)/48,leds);
+  });
+  requestAnimationFrame(drawBrowserVu);
+}
+function loadFiles(fileList) {
+  playlist.forEach(t=>URL.revokeObjectURL(t.url));
+  const audioFiles=Array.from(fileList||[]).filter(f=>f.type.startsWith("audio/")||AUDIO_EXT.test(f.name))
+    .sort((a,b)=>(a.webkitRelativePath||a.name).localeCompare(b.webkitRelativePath||b.name));
+  playlist=audioFiles.map(f=>({name:f.webkitRelativePath||f.name,url:URL.createObjectURL(f)}));
+  if(!playlist.length){playlistBox.style.display="none";statusText.textContent="Tidak ada file audio ditemukan.";return;}
+  playTrack(0);
+}
+function renderPlaylist() {
+  playlistBox.style.display=playlist.length?"block":"none"; playlistBox.innerHTML="";
+  playlist.forEach((t,i)=>{const btn=document.createElement("button");btn.className="track"+(i===currentIndex?" playing":"");
+    btn.textContent=`${i+1}. ${t.name}`;btn.onclick=()=>playTrack(i);playlistBox.appendChild(btn);});
+}
+function playTrack(idx) {
+  if(!playlist.length)return;
+  currentIndex=(idx+playlist.length)%playlist.length; closeYouTube(); ensureAudio();
+  player.src=playlist[currentIndex].url; player.play(); applyDsp();
+  statusText.textContent=`Memutar Folder (DSP L/R Aktif): ${playlist[currentIndex].name}`; renderPlaylist();
+}
+function extractYouTubeId(raw) {
+  const s=raw.trim();
+  if(/^[a-zA-Z0-9_-]{11}$/.test(s))return s;
+  const patterns=[/youtu\.be\/([a-zA-Z0-9_-]{11})/i,/[?&]v=([a-zA-Z0-9_-]{11})/i,/youtube\.com\/(?:embed|shorts|live)\/([a-zA-Z0-9_-]{11})/i];
+  for(const re of patterns){const m=s.match(re);if(m)return m[1];}
+  return null;
+}
+function closeYouTube(){ytFrame.src="about:blank";ytWrap.style.display="none";}
+document.getElementById("folderInput").onchange=e=>loadFiles(e.target.files);
+document.getElementById("fileInput").onchange=e=>loadFiles(e.target.files);
+document.getElementById("prevBtn").onclick=()=>playTrack(currentIndex-1);
+document.getElementById("nextBtn").onclick=()=>playTrack(currentIndex+1);
+player.addEventListener("ended",()=>{if(playlist.length)playTrack(currentIndex+1);});
+document.getElementById("ytPlayBtn").onclick=()=>{
+  const id=extractYouTubeId(document.getElementById("ytUrl").value);
+  if(!id){statusText.textContent="Link YouTube tidak dikenali.";return;}
+  player.pause(); ytFrame.src=`https://www.youtube-nocookie.com/embed/${id}?autoplay=1&playsinline=1&rel=0`;
+  ytWrap.style.display="block"; applyDsp();
+  statusText.textContent=hasNativeDsp()?`Memutar YouTube (${id}) — DSP Native Android aktif.`:`Memutar YouTube (${id}). Gunakan 'Tangkap Tab YT' di browser desktop untuk audio tab.`;
+};
+document.getElementById("ytCloseBtn").onclick=()=>{closeYouTube();statusText.textContent="Pemutar YouTube ditutup.";};
+document.getElementById("captureTabBtn").onclick=async e=>{
+  if(hasNativeDsp()){statusText.textContent="Mode APK aktif: DSP Native Android tersedia.";return;}
+  ensureAudio();
+  if(tabSrc){tabSrc.disconnect();tabSplitter?.disconnect();tabStream?.getTracks().forEach(t=>t.stop());tabSrc=null;tabSplitter=null;tabStream=null;
+    e.target.textContent="Tangkap Tab YT: OFF";e.target.classList.remove("active");return;}
+  if(!navigator.mediaDevices?.getDisplayMedia){statusText.textContent="Browser ini tidak mendukung getDisplayMedia.";return;}
+  try{
+    tabStream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,suppressLocalAudioPlayback:true}});
+    const tracks=tabStream.getAudioTracks();
+    if(!tracks.length){tabStream.getTracks().forEach(t=>t.stop());tabStream=null;statusText.textContent="Centang 'Bagikan audio tab' saat memilih tab YouTube.";return;}
+    player.pause();tabSrc=ctx.createMediaStreamSource(new MediaStream(tracks));tabSplitter=ctx.createChannelSplitter(2);
+    tabSrc.connect(tabSplitter);tabSplitter.connect(chains.L.gain,0);tabSplitter.connect(chains.R.gain,1);
+    e.target.textContent="Tangkap Tab YT: ON";e.target.classList.add("active");statusText.textContent="Audio tab YouTube masuk ke DSP CH L / CH R.";
+  }catch(_){statusText.textContent="Tangkapan audio tab dibatalkan.";}
+};
+const schema=[
+  {title:"Input Gain",toggle:"gainOn",items:[["Gain","gainDb",-18,18,0.5," dB"]]},
+  {title:"Filter HPF / LPF",toggle:"filterOn",items:[["HPF","hpfHz",20,400,1," Hz"],["LPF","lpfHz",80,20000,10," Hz"]]},
+  {title:"Subwoofer",toggle:"subOn",items:[["Freq","subHz",30,120,1," Hz"],["Gain","subDb",-15,15,0.5," dB"]]},
+  {title:"Bass",toggle:"bassOn",items:[["Freq","bassHz",80,280,1," Hz"],["Gain","bassDb",-15,15,0.5," dB"]]},
+  {title:"Mid / Vokal",toggle:"midOn",items:[["Freq","midHz",350,4000,10," Hz"],["Gain","midDb",-15,15,0.5," dB"]]},
+  {title:"High / Treble",toggle:"highOn",items:[["Freq","highHz",4500,16000,50," Hz"],["Gain","highDb",-15,15,0.5," dB"]]},
+  {title:"DMS (Dynamic Multi-band)",toggle:"dmsOn",items:[["Thresh","dmsThresh",-40,0,1," dB"],["Ratio","dmsRatio",1,12,0.5,":1"],["Makeup","dmsMakeup",-6,12,0.5," dB"]]},
+  {title:"Limiter",toggle:"limOn",items:[["Ceiling","limThresh",-12,0,0.5," dB"]]}
+];
+function setParam(side,key,val,redraw){state[side][key]=val;if(state.link)state[side==="L"?"R":"L"][key]=val;applyDsp();if(redraw)renderPanels();}
+function renderPanel(side,elId) {
+  const el=document.getElementById(elId),s=state[side];
+  el.innerHTML=`<h2>Channel ${side}${state.link?" (LINK)":" (Mandiri)"}</h2>`;
+  schema.forEach(mod=>{
+    const box=document.createElement("div");box.className="mod";
+    const head=document.createElement("div");head.className="mod-head";head.innerHTML=`<span>${mod.title}</span>`;
+    const btn=document.createElement("button");btn.className="toggle "+(s[mod.toggle]?"on":"off");btn.textContent=s[mod.toggle]?"ON":"OFF";
+    btn.onclick=()=>setParam(side,mod.toggle,!s[mod.toggle],true);head.appendChild(btn);box.appendChild(head);
+    mod.items.forEach(([label,key,min,max,step,unit])=>{
+      const row=document.createElement("div");row.className="ctrl";row.innerHTML=`<span>${label}</span>`;
+      const input=document.createElement("input");input.type="range";input.min=min;input.max=max;input.step=step;input.value=s[key];
+      const val=document.createElement("span");val.className="val";val.textContent=`${s[key]}${unit}`;
+      input.oninput=()=>{const num=parseFloat(input.value);val.textContent=`${num}${unit}`;setParam(side,key,num,false);};
+      input.onchange=()=>{if(state.link)renderPanels();};row.appendChild(input);row.appendChild(val);box.appendChild(row);
+    });el.appendChild(box);
+  });
+}
+function renderPanels(){renderPanel("L","panelL");renderPanel("R","panelR");}
+function syncModeButton(){const b=document.getElementById("modeBtn");b.textContent=state.link?"Mode: LINK (L+R)":"Mode: SPLIT (L / R)";b.classList.toggle("active",!state.link);}
+document.getElementById("modeBtn").onclick=()=>{state.link=!state.link;if(state.link)state.R={...state.L};syncModeButton();applyDsp();renderPanels();};
+document.getElementById("bypassBtn").onclick=e=>{state.bypass=!state.bypass;e.target.textContent=state.bypass?"Master DSP: BYPASS":"Master DSP: ON";applyDsp();};
+document.querySelectorAll("[data-preset]").forEach(btn=>{btn.onclick=()=>{
+  const p=btn.dataset.preset;
+  const sub=Object.assign(defaultCh(),{hpfHz:28,lpfHz:140,subHz:52,subDb:9,bassHz:110,bassDb:5,midOn:false,highOn:false});
+  const vok=Object.assign(defaultCh(),{hpfHz:180,lpfHz:18500,subOn:false,bassDb:-3,midHz:1500,midDb:5,highHz:9000,highDb:4});
+  if(p==="flat"){state.link=true;state.L=defaultCh();state.R=defaultCh();}
+  if(p==="balanced"){state.link=true;const b=Object.assign(defaultCh(),{subDb:5,bassDb:3,midDb:2.5,highDb:3});state.L={...b};state.R={...b};}
+  if(p==="lVokRSub"){state.link=false;state.L=vok;state.R=sub;}
+  if(p==="lSubRVok"){state.link=false;state.L=sub;state.R=vok;}
+  syncModeButton();applyDsp();renderPanels();
+};});
+document.getElementById("saveUserBtn").onclick=()=>{localStorage.setItem(STORAGE_KEY,JSON.stringify(state));statusText.textContent="Setelan L/R disimpan.";};
+document.getElementById("loadUserBtn").onclick=()=>{
+  const raw=localStorage.getItem(STORAGE_KEY);if(!raw){statusText.textContent="Belum ada setelan tersimpan.";return;}
+  const parsed=JSON.parse(raw);state.link=Boolean(parsed.link);state.bypass=Boolean(parsed.bypass);
+  state.L=Object.assign(defaultCh(),parsed.L||{});state.R=Object.assign(defaultCh(),parsed.R||{});
+  syncModeButton();document.getElementById("bypassBtn").textContent=state.bypass?"Master DSP: BYPASS":"Master DSP: ON";
+  applyDsp();renderPanels();statusText.textContent="Setelan tersimpan dimuat.";
+};
+statusText.textContent=hasNativeDsp()?"Mode APK Native aktif: Folder Lokal & YouTube tersedia di dalam aplikasi.":"Mode Browser aktif: Folder Lokal diproses oleh DSP browser; YouTube dapat ditangkap dari tab desktop.";
+renderPanels();applyDsp();
+</script>
+</body>
+</html>
