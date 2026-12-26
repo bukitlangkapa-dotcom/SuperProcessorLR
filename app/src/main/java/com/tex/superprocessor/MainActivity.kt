@@ -23,6 +23,7 @@ class MainActivity : AppCompatActivity() {
     private var dspService: AudioDspService? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private val state = ProcessorState()
+    private var nativeDspActive = true
 
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -40,7 +41,7 @@ class MainActivity : AppCompatActivity() {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val svc = (service as AudioDspService.LocalBinder).getService()
             dspService = svc
-            svc.engine.applyState(state)
+            applyNativeState()
             svc.onVuListener = { l, r, route ->
                 val safeRoute = JSONObject.quote(route)
                 runOnUiThread {
@@ -89,7 +90,15 @@ class MainActivity : AppCompatActivity() {
             @JavascriptInterface
             fun syncFromHtml(json: String) {
                 applyJsonToState(json)
-                runOnUiThread { dspService?.engine?.applyState(state) }
+                runOnUiThread { applyNativeState() }
+            }
+
+            @JavascriptInterface
+            fun setNativeDspMode(active: Boolean) {
+                runOnUiThread {
+                    nativeDspActive = active
+                    applyNativeState()
+                }
             }
         }, "AndroidDSP")
 
@@ -98,37 +107,54 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyJsonToState(json: String) {
-        runCatching {
+        try {
             val obj = JSONObject(json)
             state.linkChannels = obj.optBoolean("link", false)
             state.masterBypass = obj.optBoolean("bypass", false)
             listOf("L" to state.left, "R" to state.right).forEach { (key, ch) ->
                 val s = obj.optJSONObject(key) ?: return@forEach
-                ch.gainEnabled = s.optBoolean("gainOn", true)
-                ch.inputGainDb = s.optDouble("gainDb", 0.0).toFloat()
+                ch.mute = s.optBoolean("mute", false)
+                ch.invert = s.optBoolean("invert", false)
+                ch.gainDb = s.optDouble("gain", 0.0).toFloat()
+                ch.delayEnabled = s.optBoolean("delayOn", true)
+                ch.delayMs = s.optDouble("delayMs", 0.0).toFloat()
                 ch.filterEnabled = s.optBoolean("filterOn", true)
-                ch.hpfFreqHz = s.optDouble("hpfHz", 25.0).toFloat()
-                ch.lpfFreqHz = s.optDouble("lpfHz", 18500.0).toFloat()
-                ch.subEnabled = s.optBoolean("subOn", true)
-                ch.subFreqHz = s.optDouble("subHz", 55.0).toFloat()
-                ch.subGainDb = s.optDouble("subDb", 0.0).toFloat()
-                ch.bassEnabled = s.optBoolean("bassOn", true)
-                ch.bassFreqHz = s.optDouble("bassHz", 140.0).toFloat()
-                ch.bassGainDb = s.optDouble("bassDb", 0.0).toFloat()
+                ch.hpfHz = s.optDouble("hpf", 20.0).toFloat()
+                ch.lpfHz = s.optDouble("lpf", 20000.0).toFloat()
+                ch.subEnabled = s.optBoolean("subOn", false)
+                ch.subFreqHz = s.optDouble("subFreq", 95.0).toFloat()
+                ch.subBoostDb = s.optDouble("subBoost", 0.0).toFloat()
+                ch.subDriveDb = s.optDouble("subDrive", 0.0).toFloat()
                 ch.midEnabled = s.optBoolean("midOn", true)
-                ch.midFreqHz = s.optDouble("midHz", 1300.0).toFloat()
-                ch.midGainDb = s.optDouble("midDb", 0.0).toFloat()
-                ch.highEnabled = s.optBoolean("highOn", true)
-                ch.highFreqHz = s.optDouble("highHz", 9000.0).toFloat()
-                ch.highGainDb = s.optDouble("highDb", 0.0).toFloat()
-                ch.dmsEnabled = s.optBoolean("dmsOn", true)
-                ch.dmsThresholdDb = s.optDouble("dmsThresh", -16.0).toFloat()
-                ch.dmsRatio = s.optDouble("dmsRatio", 3.0).toFloat()
-                ch.dmsMakeupDb = s.optDouble("dmsMakeup", 2.0).toFloat()
+                ch.midFreqHz = s.optDouble("midFreq", 1200.0).toFloat()
+                ch.midGainDb = s.optDouble("midGain", 0.0).toFloat()
+                ch.midQ = s.optDouble("midQ", 1.2).toFloat()
+                ch.compEnabled = s.optBoolean("compOn", true)
+                ch.compThresholdDb = s.optDouble("compThresh", -12.0).toFloat()
+                ch.compRatio = s.optDouble("compRatio", 3.0).toFloat()
                 ch.limiterEnabled = s.optBoolean("limOn", true)
-                ch.limiterThresholdDb = s.optDouble("limThresh", -1.0).toFloat()
+                ch.limiterDriveDb = s.optDouble("limitDrive", 0.0).toFloat()
+                ch.limiterThresholdDb = s.optDouble("limitThresh", -1.0).toFloat()
+                ch.limiterReleaseMs = s.optDouble("limitRelease", 80.0).toFloat()
+                ch.eqEnabled = s.optBoolean("eqOn", true)
+                ch.eqBandEnabled = jsonBooleanArray(s.optJSONArray("eqBandOn"), 10, true)
+                ch.eqGainsDb = jsonFloatArray(s.optJSONArray("eq"), 10)
+                ch.normalized()
             }
+        } catch (error: Exception) {
+            android.util.Log.e("MainActivity", "Invalid processor state from UI", error)
         }
+    }
+
+    private fun jsonFloatArray(array: org.json.JSONArray?, size: Int): FloatArray =
+        FloatArray(size) { index -> array?.optDouble(index, 0.0)?.toFloat() ?: 0f }
+
+    private fun jsonBooleanArray(array: org.json.JSONArray?, size: Int, default: Boolean): BooleanArray =
+        BooleanArray(size) { index -> array?.optBoolean(index, default) ?: default }
+
+    private fun applyNativeState() {
+        val nativeState = state.copy(masterBypass = state.masterBypass || !nativeDspActive)
+        dspService?.engine?.applyState(nativeState)
     }
 
     private fun startAndBindDsp() {

@@ -17,17 +17,19 @@ class AudioDspEngine(
     private var dp: DynamicsProcessing? = null
     private var visualizer: Visualizer? = null
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val eqBandCount = 6
+    private val preEqBandCount = 6
+    private val graphicEqBandCount = 10
     private val mbcBandCount = 3
+    private val eqFrequencies = floatArrayOf(31f, 63f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
 
     fun start(sessionId: Int = 0) {
         stop()
         val config = DynamicsProcessing.Config.Builder(
             DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
             2,
-            true, eqBandCount,
+            true, preEqBandCount,
             true, mbcBandCount,
-            false, 0,
+            true, graphicEqBandCount,
             true
         ).build()
 
@@ -85,54 +87,61 @@ class AudioDspEngine(
     }
 
     private fun applyChannel(dp: DynamicsProcessing, ch: Int, s: ChannelState) {
-        dp.setInputGainbyChannel(ch, if (s.gainEnabled) s.inputGainDb else 0f)
+        dp.setInputGainbyChannel(ch, if (s.mute) -96f else s.gainDb.coerceIn(-24f, 15f))
 
         val preEq = dp.getPreEqByChannelIndex(ch)
         preEq.isEnabled = true
         preEq.getBand(0).apply {
             isEnabled = s.filterEnabled
-            cutoffFrequency = s.hpfFreqHz.coerceIn(20f, 400f)
-            gain = if (s.filterEnabled && s.hpfFreqHz > 25f) -18f else 0f
+            cutoffFrequency = s.hpfHz.coerceIn(20f, 4000f)
+            gain = if (s.filterEnabled && s.hpfHz > 20f) -18f else 0f
         }
         preEq.getBand(1).apply {
             isEnabled = s.subEnabled
-            cutoffFrequency = s.subFreqHz.coerceIn(30f, 120f)
-            gain = if (s.subEnabled) s.subGainDb else 0f
+            cutoffFrequency = s.subFreqHz.coerceIn(35f, 220f)
+            gain = if (s.subEnabled) s.subBoostDb.coerceIn(-6f, 18f) else 0f
         }
         preEq.getBand(2).apply {
-            isEnabled = s.bassEnabled
-            cutoffFrequency = s.bassFreqHz.coerceIn(80f, 280f)
-            gain = if (s.bassEnabled) s.bassGainDb else 0f
+            isEnabled = false
         }
         preEq.getBand(3).apply {
             isEnabled = s.midEnabled
-            cutoffFrequency = s.midFreqHz.coerceIn(350f, 4000f)
-            gain = if (s.midEnabled) s.midGainDb else 0f
+            cutoffFrequency = s.midFreqHz.coerceIn(150f, 8000f)
+            gain = if (s.midEnabled) s.midGainDb.coerceIn(-12f, 12f) else 0f
         }
         preEq.getBand(4).apply {
-            isEnabled = s.highEnabled
-            cutoffFrequency = s.highFreqHz.coerceIn(4500f, 16000f)
-            gain = if (s.highEnabled) s.highGainDb else 0f
+            isEnabled = false
         }
         preEq.getBand(5).apply {
             isEnabled = s.filterEnabled
-            cutoffFrequency = s.lpfFreqHz.coerceIn(80f, 20000f)
-            gain = if (s.filterEnabled && s.lpfFreqHz < 16000f) -24f else 0f
+            cutoffFrequency = s.lpfHz.coerceIn(60f, 20000f)
+            gain = if (s.filterEnabled && s.lpfHz < 20000f) -24f else 0f
         }
         dp.setPreEqByChannelIndex(ch, preEq)
 
+        val postEq = dp.getPostEqByChannelIndex(ch)
+        postEq.isEnabled = s.eqEnabled
+        for (band in eqFrequencies.indices) {
+            postEq.getBand(band).apply {
+                isEnabled = s.eqEnabled && s.eqBandEnabled.getOrElse(band) { true }
+                cutoffFrequency = eqFrequencies[band]
+                gain = if (isEnabled) s.eqGainsDb.getOrElse(band) { 0f }.coerceIn(-12f, 12f) else 0f
+            }
+        }
+        dp.setPostEqByChannelIndex(ch, postEq)
+
         val mbc = dp.getMbcByChannelIndex(ch)
-        mbc.isEnabled = s.dmsEnabled
+        mbc.isEnabled = s.compEnabled
         val cutoffs = floatArrayOf(220f, 3200f, 20000f)
         for (b in 0 until mbcBandCount) {
             mbc.getBand(b).apply {
-                isEnabled = s.dmsEnabled
+                isEnabled = s.compEnabled
                 cutoffFrequency = cutoffs[b]
-                threshold = s.dmsThresholdDb
-                ratio = s.dmsRatio
-                postGain = if (s.dmsEnabled) s.dmsMakeupDb else 0f
-                attackTime = s.dmsAttackMs
-                releaseTime = s.dmsReleaseMs
+                threshold = s.compThresholdDb.coerceIn(-40f, 0f)
+                ratio = s.compRatio.coerceIn(1f, 12f)
+                postGain = 0f
+                attackTime = 8f
+                releaseTime = 120f
                 kneeWidth = 6f
                 noiseGateThreshold = -70f
                 expanderRatio = 1f
@@ -143,11 +152,11 @@ class AudioDspEngine(
         val limiter = dp.getLimiterByChannelIndex(ch)
         limiter.apply {
             isEnabled = s.limiterEnabled
-            threshold = s.limiterThresholdDb
+            threshold = s.limiterThresholdDb.coerceIn(-24f, 0f)
             ratio = 20f
             attackTime = 1.5f
-            releaseTime = 60f
-            postGain = 0f
+            releaseTime = s.limiterReleaseMs.coerceIn(10f, 500f)
+            postGain = s.limiterDriveDb.coerceIn(-12f, 18f)
             linkGroup = if (s.limiterEnabled) ch else -1
         }
         dp.setLimiterByChannelIndex(ch, limiter)
