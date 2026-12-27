@@ -42,6 +42,10 @@ class MainActivity : AppCompatActivity() {
             val svc = (service as AudioDspService.LocalBinder).getService()
             dspService = svc
             applyNativeState()
+            svc.onDspStatusListener = { status ->
+                runOnUiThread { updateDspStatus(status) }
+            }
+            updateDspStatus(svc.engine.processingMode)
             svc.onVuListener = { l, r, route ->
                 val safeRoute = JSONObject.quote(route)
                 runOnUiThread {
@@ -68,7 +72,12 @@ class MainActivity : AppCompatActivity() {
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         }
-        webView.webViewClient = WebViewClient()
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                val status = dspService?.engine?.processingMode ?: return
+                updateDspStatus(status)
+            }
+        }
         webView.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(
                 wv: WebView?,
@@ -100,10 +109,30 @@ class MainActivity : AppCompatActivity() {
                     applyNativeState()
                 }
             }
+
+            @JavascriptInterface
+            fun openYouTubeVideo(videoId: String): Boolean {
+                if (!videoId.matches(Regex("[A-Za-z0-9_-]{11}"))) return false
+                runOnUiThread {
+                    startActivity(
+                        Intent(this@MainActivity, YouTubeBrowserActivity::class.java)
+                            .putExtra(YouTubeBrowserActivity.EXTRA_VIDEO_ID, videoId)
+                    )
+                }
+                return true
+            }
         }, "AndroidDSP")
 
         webView.loadUrl("file:///android_asset/super-processor-lr.html")
         permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+    }
+
+    private fun updateDspStatus(status: String) {
+        if (!::webView.isInitialized) return
+        webView.evaluateJavascript(
+            "window.onAndroidDspStatus(${JSONObject.quote(status)});",
+            null
+        )
     }
 
     private fun applyJsonToState(json: String) {

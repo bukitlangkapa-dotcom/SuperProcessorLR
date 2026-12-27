@@ -3,7 +3,9 @@ package com.tex.superprocessor
 import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.audiofx.AudioEffect
 import android.media.audiofx.DynamicsProcessing
+import android.media.audiofx.Equalizer
 import android.media.audiofx.Visualizer
 import android.util.Log
 import kotlin.math.abs
@@ -16,30 +18,65 @@ class AudioDspEngine(
     private val onVuUpdate: (leftNorm: Float, rightNorm: Float, routeLabel: String) -> Unit
 ) {
     private var dp: DynamicsProcessing? = null
+    private var globalEqualizer: Equalizer? = null
     private var visualizer: Visualizer? = null
+    @Volatile
+    private var lastAppliedState: ProcessorState? = null
+    private var activeSessionId = GLOBAL_OUTPUT_MIX_SESSION_ID
+    var onControlStatusChanged: ((Boolean) -> Unit)? = null
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val preEqBandCount = 6
     private val graphicEqBandCount = 10
     private val mbcBandCount = 3
     private val eqFrequencies = floatArrayOf(31f, 63f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
+    val processingMode: String
+        get() = when {
+            dp?.let(::hasControlSafely) == true -> "DynamicsProcessing (session 0, kontrol aktif)"
+            globalEqualizer?.let(::hasControlSafely) == true -> "Equalizer global (session 0, kontrol aktif)"
+            dp != null -> "DynamicsProcessing terpasang, kontrol tidak aktif"
+            globalEqualizer != null -> "Equalizer terpasang, kontrol tidak aktif"
+            else -> "DSP global tidak tersedia"
+        }
+    val hasActiveControl: Boolean
+        get() = dp?.let(::hasControlSafely) == true ||
+            globalEqualizer?.let(::hasControlSafely) == true
 
     fun start(sessionId: Int = 0) {
         stop()
-        val config = DynamicsProcessing.Config.Builder(
-            DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-            2,
-            true, preEqBandCount,
-            true, mbcBandCount,
-            true, graphicEqBandCount,
-            true
-        ).build()
+        activeSessionId = sessionId
+        val config = if (sessionId == GLOBAL_OUTPUT_MIX_SESSION_ID) {
+            globalMixConfig()
+        } else {
+            DynamicsProcessing.Config.Builder(
+                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                2,
+                true, preEqBandCount,
+                true, mbcBandCount,
+                true, graphicEqBandCount,
+                true
+            ).build()
+        }
 
         dp = try {
-            DynamicsProcessing(0, sessionId, config).apply { enabled = true }
+            DynamicsProcessing(EFFECT_PRIORITY, sessionId, config).apply {
+                setControlStatusListener { _, granted ->
+                    if (granted) lastAppliedState?.let(::applyState)
+                    onControlStatusChanged?.invoke(granted)
+                }
+                if (!hasControl()) {
+                    release()
+                    throw IllegalStateException("DSP effect has no control for session $sessionId")
+                }
+                enabled = true
+            }
         } catch (error: Exception) {
-            Log.e("AudioDspEngine", "Could not attach app DSP to audio session $sessionId", error)
+            Log.e("AudioDspEngine", "Could not control DSP audio session $sessionId", error)
             null
         }
+        if (dp == null && sessionId == GLOBAL_OUTPUT_MIX_SESSION_ID) {
+            globalEqualizer = attachGlobalEqualizer()
+        }
+        Log.i("AudioDspEngine", "Audio processor mode: $processingMode")
 
         visualizer = runCatching {
             Visualizer(sessionId).apply {
@@ -80,14 +117,151 @@ class AudioDspEngine(
                 enabled = true
             }
         }.getOrNull()
+
+        lastAppliedState?.let(::applyState)
+    }
+
+    private fun globalMixConfig(): DynamicsProcessing.Config {
+        val initialEq = DynamicsProcessing.Eq(true, false, graphicEqBandCount)
+        eqFrequencies.forEachIndexed { index, frequency ->
+            initialEq.setBand(
+                index,
+                DynamicsProcessing.EqBand(true, frequency, 0f)
+            )
+        }
+        return DynamicsProcessing.Config.Builder(
+            DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+            2,
+            true, graphicEqBandCount,
+            false, 0,
+            false, 0,
+            false
+        )
+            .setPreEqAllChannelsTo(initialEq)
+            .build()
+    }
+
+    private fun attachGlobalEqualizer(): Equalizer? = try {
+        Equalizer(EFFECT_PRIORITY, GLOBAL_OUTPUT_MIX_SESSION_ID).apply {
+            setControlStatusListener { _, granted ->
+                if (granted) lastAppliedState?.let(::applyState)
+                onControlStatusChanged?.invoke(granted)
+            }
+            if (!hasControl()) {
+                release()
+                throw IllegalStateException("Global Equalizer has no control")
+            }
+            enabled = true
+        }
+    } catch (error: Exception) {
+        Log.w("AudioDspEngine", "Could not attach global Equalizer", error)
+        null
+    }
+
+    private fun hasControlSafely(effect: AudioEffect): Boolean = try {
+        effect.hasControl()
+    } catch (error: Exception) {
+        Log.w("AudioDspEngine", "Could not read audio effect control state", error)
+        false
     }
 
     fun applyState(state: ProcessorState) {
-        val processor = dp ?: return
+        lastAppliedState = state
+        val processor = dp
+        if (processor == null) {
+            applyGlobalEqualizer(state)
+            return
+        }
+        if (activeSessionId == GLOBAL_OUTPUT_MIX_SESSION_ID) {
+            applyGlobalDynamicsProcessing(processor, state)
+            return
+        }
         processor.enabled = !state.masterBypass
         if (state.masterBypass) return
         applyChannel(processor, 0, state.left)
         applyChannel(processor, 1, if (state.linkChannels) state.left else state.right)
+    }
+
+    private fun applyGlobalDynamicsProcessing(
+        processor: DynamicsProcessing,
+        state: ProcessorState
+    ) {
+        processor.enabled = !state.masterBypass
+        if (state.masterBypass) return
+        applyGlobalChannel(processor, 0, state.left)
+        applyGlobalChannel(processor, 1, if (state.linkChannels) state.left else state.right)
+    }
+
+    private fun applyGlobalChannel(
+        processor: DynamicsProcessing,
+        channelIndex: Int,
+        channel: ChannelState
+    ) {
+        processor.setInputGainbyChannel(
+            channelIndex,
+            if (channel.mute) -96f else {
+                (channel.gainDb + channel.mainLevelDb).coerceIn(-48f, 18f)
+            }
+        )
+        val preEq = processor.getPreEqByChannelIndex(channelIndex)
+        preEq.isEnabled = channel.eqEnabled
+        for (bandIndex in eqFrequencies.indices) {
+            val band = preEq.getBand(bandIndex)
+            val eqGain = if (channel.eqBandEnabled.getOrElse(bandIndex) { true }) {
+                channel.eqGainsDb.getOrElse(bandIndex) { 0f }
+            } else {
+                0f
+            }
+            val exciterGain = if (
+                channel.exciterEnabled &&
+                eqFrequencies[bandIndex] >= channel.exciterFreqHz
+            ) {
+                channel.exciterGainDb
+            } else {
+                0f
+            }
+            band.isEnabled = true
+            band.cutoffFrequency = eqFrequencies[bandIndex]
+            band.gain = (eqGain + exciterGain).coerceIn(-12f, 12f)
+        }
+        processor.setPreEqByChannelIndex(channelIndex, preEq)
+    }
+
+    private fun applyGlobalEqualizer(state: ProcessorState) {
+        val equalizer = globalEqualizer ?: return
+        val enabled = !state.masterBypass && state.left.eqEnabled
+        equalizer.enabled = enabled
+        if (!enabled) return
+
+        val range = equalizer.bandLevelRange
+        for (band in 0 until equalizer.numberOfBands.toInt()) {
+            val frequencyHz = equalizer.getCenterFreq(band.toShort()) / 1000f
+            val gainDb = interpolatedEqGain(state.left, frequencyHz)
+            val levelMb = (gainDb * 100f).toInt().coerceIn(range[0].toInt(), range[1].toInt())
+            equalizer.setBandLevel(band.toShort(), levelMb.toShort())
+        }
+    }
+
+    private fun interpolatedEqGain(channel: ChannelState, frequencyHz: Float): Float {
+        val points = eqFrequencies.indices.map { index ->
+            val gain = if (channel.eqBandEnabled.getOrElse(index) { true }) {
+                channel.eqGainsDb.getOrElse(index) { 0f }
+            } else {
+                0f
+            }
+            eqFrequencies[index] to gain
+        }
+        if (frequencyHz <= points.first().first) return points.first().second
+        if (frequencyHz >= points.last().first) return points.last().second
+
+        val upperIndex = points.indexOfFirst { it.first >= frequencyHz }
+        val (lowerFrequency, lowerGain) = points[upperIndex - 1]
+        val (upperFrequency, upperGain) = points[upperIndex]
+        val position = (
+            (kotlin.math.ln(frequencyHz.toDouble()) - kotlin.math.ln(lowerFrequency.toDouble())) /
+                (kotlin.math.ln(upperFrequency.toDouble()) - kotlin.math.ln(lowerFrequency.toDouble()))
+            ).toFloat()
+        return lowerGain + (upperGain - lowerGain) * position
     }
 
     private fun applyChannel(dp: DynamicsProcessing, ch: Int, s: ChannelState) {
@@ -215,7 +389,20 @@ class AudioDspEngine(
     fun stop() {
         runCatching { visualizer?.release() }
         visualizer = null
-        runCatching { dp?.release() }
+        runCatching {
+            dp?.setEnabled(false)
+            dp?.release()
+        }
         dp = null
+        runCatching {
+            globalEqualizer?.setEnabled(false)
+            globalEqualizer?.release()
+        }
+        globalEqualizer = null
+    }
+
+    private companion object {
+        const val GLOBAL_OUTPUT_MIX_SESSION_ID = 0
+        const val EFFECT_PRIORITY = 1000
     }
 }

@@ -6,17 +6,33 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.os.Binder
+import android.os.Handler
+import android.os.Looper
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 
 class AudioDspService : Service() {
     private val binder = LocalBinder()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var destroying = false
+    private var recoveryScheduled = false
+    private var lastRecoveryAt = 0L
     private var wakeLock: PowerManager.WakeLock? = null
     lateinit var engine: AudioDspEngine
         private set
 
     var onVuListener: ((Float, Float, String) -> Unit)? = null
+    var onDspStatusListener: ((String) -> Unit)? = null
+    private val recoverDsp = Runnable {
+        recoveryScheduled = false
+        if (destroying) return@Runnable
+        lastRecoveryAt = SystemClock.elapsedRealtime()
+        engine.start(0)
+        onDspStatusListener?.invoke(engine.processingMode)
+        if (!engine.hasActiveControl) scheduleDspRecovery()
+    }
 
     inner class LocalBinder : Binder() {
         fun getService(): AudioDspService = this@AudioDspService
@@ -34,15 +50,35 @@ class AudioDspService : Service() {
         engine = AudioDspEngine(this) { l, r, route ->
             onVuListener?.invoke(l, r, route)
         }
+        engine.onControlStatusChanged = { hasControl ->
+            onDspStatusListener?.invoke(engine.processingMode)
+            if (hasControl) {
+                mainHandler.removeCallbacks(recoverDsp)
+                recoveryScheduled = false
+            } else {
+                scheduleDspRecovery()
+            }
+        }
         engine.start(0)
+        if (!engine.hasActiveControl) scheduleDspRecovery()
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        destroying = true
+        mainHandler.removeCallbacksAndMessages(null)
         engine.stop()
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         super.onDestroy()
+    }
+
+    private fun scheduleDspRecovery() {
+        if (destroying || recoveryScheduled) return
+        val elapsed = SystemClock.elapsedRealtime() - lastRecoveryAt
+        val delayMs = (2_000L - elapsed).coerceAtLeast(500L)
+        recoveryScheduled = true
+        mainHandler.postDelayed(recoverDsp, delayMs)
     }
 
     private fun buildNotification(): Notification {

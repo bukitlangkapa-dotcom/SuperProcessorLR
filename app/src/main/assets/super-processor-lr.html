@@ -241,7 +241,7 @@
 
   <div class="row" style="margin-top:8px;">
     <input type="text" id="ytUrl" placeholder="Tempel link YouTube (watch?v=, youtu.be/, shorts/)..." style="flex:1; min-width:240px;" />
-    <button id="btnLoadYt">Putar YouTube</button>
+    <button id="btnLoadYt">Buka YouTube + DSP</button>
     <button id="btnCaptureTab">Tangkap Audio Tab (YouTube)</button>
   </div>
 
@@ -255,7 +255,8 @@
   </div>
   <canvas id="spectrum" width="900" height="110"></canvas>
   <div class="note">
-    Saat memilih preset <b>CH L Vokal Mid-High | CH R Bass Subwoofer</b>, mode otomatis pindah ke <b>Pisah (Link L/R: OFF)</b> agar setelan L dan R berdiri sendiri. File lokal diproses melalui DSP WebAudio aplikasi; di APK, audio YouTube dan keluaran sistem memakai DSP native yang dibuat oleh aplikasi, bukan EQ bawaan HP. Tangkap Audio Tab hanya tersedia di browser yang mendukung berbagi audio.
+    <b>Status attach DSP Android:</b> <span id="androidDspStatus">Memeriksa...</span><br>
+    Di APK, tombol membuka situs YouTube di jendela browser dalam aplikasi untuk mencari atau memutar video. Saat status menunjukkan kontrol aktif, DSP global memproses EQ grafis; level L/R juga diproses jika mode DynamicsProcessing aktif. Kompresor, filter, delay, dan modul DSP lain hanya diproses penuh pada file lokal di pemutar aplikasi. Tidak memakai screen capture.
   </div>
 </div>
 
@@ -348,6 +349,11 @@
     const meterR = document.getElementById("meterR");
     if (meterL) meterL.style.width = `${Math.round(Math.max(0, Math.min(1, left)) * 100)}%`;
     if (meterR) meterR.style.width = `${Math.round(Math.max(0, Math.min(1, right)) * 100)}%`;
+  };
+
+  window.onAndroidDspStatus = (status) => {
+    const element = document.getElementById("androidDspStatus");
+    if (element) element.textContent = status;
   };
 
   function makeChannelDefaults() {
@@ -1223,8 +1229,29 @@
   function extractYouTubeId(input) {
     const trimmed = input.trim();
     if (/^[A-Za-z0-9_-]{11}$/.test(trimmed)) return trimmed;
-    const match = trimmed.match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([A-Za-z0-9_-]{11})/);
-    return match ? match[1] : "";
+    let candidate = trimmed;
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(candidate)) candidate = `https://${candidate}`;
+    try {
+      const url = new URL(candidate);
+      const host = url.hostname.toLowerCase();
+      const isYouTubeHost = host === "youtube.com" || host.endsWith(".youtube.com") ||
+        host === "youtu.be" || host.endsWith(".youtu.be") ||
+        host === "youtube-nocookie.com" || host.endsWith(".youtube-nocookie.com");
+      if (!isYouTubeHost) return "";
+
+      let id = "";
+      if (host === "youtu.be" || host.endsWith(".youtu.be")) {
+        id = url.pathname.split("/").filter(Boolean)[0] || "";
+      } else if (url.pathname === "/watch") {
+        id = url.searchParams.get("v") || "";
+      } else {
+        const match = url.pathname.match(/^\/(?:embed|shorts|live|v)\/([A-Za-z0-9_-]{11})(?:\/|$)/);
+        id = match ? match[1] : "";
+      }
+      return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : "";
+    } catch {
+      return "";
+    }
   }
 
   document.getElementById("btnLoadYt").addEventListener("click", () => {
@@ -1235,6 +1262,14 @@
     }
     document.getElementById("audioEl").pause();
     setSourceMode("youtube");
+    if (hasNativeDsp() && window.AndroidDSP.openYouTubeVideo) {
+      document.getElementById("ytFrame").style.display = "none";
+      document.getElementById("ytFrame").src = "about:blank";
+      if (!window.AndroidDSP.openYouTubeVideo(id)) {
+        alert("Gagal membuka YouTube. Coba tempel ulang link video yang valid.");
+      }
+      return;
+    }
     const frame = document.getElementById("ytFrame");
     frame.src = `https://www.youtube.com/embed/${encodeURIComponent(id)}?autoplay=1`;
     frame.style.display = "block";
@@ -1242,7 +1277,7 @@
 
   document.getElementById("btnCaptureTab").addEventListener("click", async () => {
     if (hasNativeDsp()) {
-      alert("Di APK, YouTube dan audio keluaran diproses DSP native. Tangkap audio tab hanya tersedia di browser yang mendukungnya.");
+      alert("Di APK, buka YouTube melalui tombol Buka YouTube + DSP. APK tidak memakai screen capture; pemrosesan audio aplikasi lain bergantung pada dukungan global output mix di Android/ROM.");
       return;
     }
     setSourceMode("capture");
