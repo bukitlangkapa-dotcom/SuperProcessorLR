@@ -34,7 +34,11 @@ class AudioDspEngine(
         if (processors.containsKey(sessionId)) return
         val config = DynamicsProcessing.Config.Builder(
             DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-            2, true, preEqBandCount, true, mbcBandCount, true, graphicEqBandCount, true
+            2,
+            true, preEqBandCount,
+            true, mbcBandCount,
+            true, graphicEqBandCount,
+            true
         ).setPreferredFrameDuration(40f).build()
 
         val dp = runCatching {
@@ -98,6 +102,7 @@ class AudioDspEngine(
 
     private fun applyChannel(dp: DynamicsProcessing, ch: Int, s: ChannelState) {
         dp.setInputGainbyChannel(ch, if (s.mute) -96f else s.gainDb.coerceIn(-24f, 15f))
+
         val preEq = dp.getPreEqByChannelIndex(ch)
         preEq.isEnabled = true
         preEq.getBand(0).apply {
@@ -108,15 +113,23 @@ class AudioDspEngine(
         preEq.getBand(1).apply {
             isEnabled = s.subEnabled
             cutoffFrequency = s.subFreqHz.coerceIn(35f, 220f)
-            gain = if (s.subEnabled) s.subBoostDb.coerceIn(-6f, 18f) else 0f
+            gain = if (s.subEnabled) (s.subBoostDb + s.subDriveDb).coerceIn(-6f, 24f) else 0f
         }
-        preEq.getBand(2).apply { isEnabled = false }
+        preEq.getBand(2).apply {
+            isEnabled = s.filterEnabled
+            cutoffFrequency = (s.hpfHz * 0.5f).coerceIn(20f, 4000f)
+            gain = if (s.filterEnabled && s.hpfHz > 20f) -24f else 0f
+        }
         preEq.getBand(3).apply {
             isEnabled = s.midEnabled
             cutoffFrequency = s.midFreqHz.coerceIn(150f, 8000f)
             gain = if (s.midEnabled) s.midGainDb.coerceIn(-12f, 12f) else 0f
         }
-        preEq.getBand(4).apply { isEnabled = false }
+        preEq.getBand(4).apply {
+            isEnabled = s.filterEnabled
+            cutoffFrequency = (s.lpfHz * 2f).coerceIn(60f, 20000f)
+            gain = if (s.filterEnabled && s.lpfHz < 20000f) -24f else 0f
+        }
         preEq.getBand(5).apply {
             isEnabled = s.filterEnabled
             cutoffFrequency = s.lpfHz.coerceIn(60f, 20000f)
