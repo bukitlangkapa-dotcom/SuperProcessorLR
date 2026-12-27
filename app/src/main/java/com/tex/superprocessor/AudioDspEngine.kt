@@ -7,6 +7,7 @@ import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Visualizer
 import kotlin.math.abs
 import kotlin.math.log10
+import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.sqrt
 
@@ -14,7 +15,6 @@ class AudioDspEngine(
     context: Context,
     private val onVuUpdate: (leftNorm: Float, rightNorm: Float, routeLabel: String) -> Unit
 ) {
-    // Kipas cilik gawe saben session, dudu siji tok
     private val processors = mutableMapOf<Int, DynamicsProcessing>()
     private var visualizer: Visualizer? = null
     private var lastState: ProcessorState? = null
@@ -42,12 +42,10 @@ class AudioDspEngine(
         ).setPreferredFrameDuration(40f).build()
 
         val dp = runCatching {
-            // Priority 1000 ben ora kalah Dolby Tecno
             DynamicsProcessing(1000, sessionId, config).apply { enabled = true }
         }.getOrNull() ?: return
 
         processors[sessionId] = dp
-        // Session anyar langsung diwenehi setting EQ sing saiki
         lastState?.let { applyTo(dp, it) }
     }
 
@@ -87,7 +85,6 @@ class AudioDspEngine(
 
     fun applyState(state: ProcessorState) {
         lastState = state
-        // Kabeh kipas cilik diupdate bareng
         processors.values.forEach { applyTo(it, state) }
     }
 
@@ -103,47 +100,38 @@ class AudioDspEngine(
     private fun applyChannel(dp: DynamicsProcessing, ch: Int, s: ChannelState) {
         dp.setInputGainbyChannel(ch, if (s.mute) -96f else s.gainDb.coerceIn(-24f, 15f))
 
+        // PreEQ mati neng device iki, kabeh dipindah PostEQ
         val preEq = dp.getPreEqByChannelIndex(ch)
-        preEq.isEnabled = true
-        preEq.getBand(0).apply {
-            isEnabled = s.filterEnabled
-            cutoffFrequency = s.hpfHz.coerceIn(20f, 4000f)
-            gain = if (s.filterEnabled && s.hpfHz > 20f) -18f else 0f
-        }
-        preEq.getBand(1).apply {
-            isEnabled = s.subEnabled
-            cutoffFrequency = s.subFreqHz.coerceIn(35f, 220f)
-            gain = if (s.subEnabled) (s.subBoostDb + s.subDriveDb).coerceIn(-6f, 24f) else 0f
-        }
-        preEq.getBand(2).apply {
-            isEnabled = s.filterEnabled
-            cutoffFrequency = (s.hpfHz * 0.5f).coerceIn(20f, 4000f)
-            gain = if (s.filterEnabled && s.hpfHz > 20f) -24f else 0f
-        }
-        preEq.getBand(3).apply {
-            isEnabled = s.midEnabled
-            cutoffFrequency = s.midFreqHz.coerceIn(150f, 8000f)
-            gain = if (s.midEnabled) s.midGainDb.coerceIn(-12f, 12f) else 0f
-        }
-        preEq.getBand(4).apply {
-            isEnabled = s.filterEnabled
-            cutoffFrequency = (s.lpfHz * 2f).coerceIn(60f, 20000f)
-            gain = if (s.filterEnabled && s.lpfHz < 20000f) -24f else 0f
-        }
-        preEq.getBand(5).apply {
-            isEnabled = s.filterEnabled
-            cutoffFrequency = s.lpfHz.coerceIn(60f, 20000f)
-            gain = if (s.filterEnabled && s.lpfHz < 20000f) -24f else 0f
-        }
+        preEq.isEnabled = false
         dp.setPreEqByChannelIndex(ch, preEq)
 
         val postEq = dp.getPostEqByChannelIndex(ch)
-        postEq.isEnabled = s.eqEnabled
+        postEq.isEnabled = s.eqEnabled || s.filterEnabled || s.subEnabled || s.midEnabled
         for (band in eqFrequencies.indices) {
+            val freq = eqFrequencies[band]
+            var g = 0f
+            if (s.eqEnabled && s.eqBandEnabled.getOrElse(band) { true }) {
+                g += s.eqGainsDb.getOrElse(band) { 0f }.coerceIn(-12f, 12f)
+            }
+            if (s.subEnabled) {
+                val d = abs(log2(freq / s.subFreqHz.coerceIn(35f, 220f)))
+                g += (s.subBoostDb + s.subDriveDb).coerceIn(-6f, 24f) * max(0f, 1f - d / 1.5f)
+            }
+            if (s.midEnabled) {
+                val d = abs(log2(freq / s.midFreqHz.coerceIn(150f, 8000f)))
+                val width = (1.5f / s.midQ.coerceIn(0.3f, 8f)).coerceIn(0.3f, 3f)
+                g += s.midGainDb.coerceIn(-12f, 12f) * max(0f, 1f - d / width)
+            }
+            if (s.filterEnabled && s.hpfHz > 20f && freq < s.hpfHz) {
+                g -= (24f * log2(s.hpfHz / freq)).coerceAtMost(36f)
+            }
+            if (s.filterEnabled && s.lpfHz < 20000f && freq > s.lpfHz) {
+                g -= (24f * log2(freq / s.lpfHz)).coerceAtMost(36f)
+            }
             postEq.getBand(band).apply {
-                isEnabled = s.eqEnabled && s.eqBandEnabled.getOrElse(band) { true }
-                cutoffFrequency = eqFrequencies[band]
-                gain = if (isEnabled) s.eqGainsDb.getOrElse(band) { 0f }.coerceIn(-12f, 12f) else 0f
+                isEnabled = true
+                cutoffFrequency = freq
+                gain = g.coerceIn(-36f, 24f)
             }
         }
         dp.setPostEqByChannelIndex(ch, postEq)
