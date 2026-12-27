@@ -5,6 +5,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Visualizer
+import android.util.Log
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.max
@@ -33,9 +34,12 @@ class AudioDspEngine(
             true
         ).build()
 
-        dp = runCatching {
+        dp = try {
             DynamicsProcessing(0, sessionId, config).apply { enabled = true }
-        }.getOrNull()
+        } catch (error: Exception) {
+            Log.e("AudioDspEngine", "Could not attach app DSP to audio session $sessionId", error)
+            null
+        }
 
         visualizer = runCatching {
             Visualizer(sessionId).apply {
@@ -87,7 +91,10 @@ class AudioDspEngine(
     }
 
     private fun applyChannel(dp: DynamicsProcessing, ch: Int, s: ChannelState) {
-        dp.setInputGainbyChannel(ch, if (s.mute) -96f else s.gainDb.coerceIn(-24f, 15f))
+        dp.setInputGainbyChannel(
+            ch,
+            if (s.mute) -96f else (s.gainDb + s.mainLevelDb).coerceIn(-48f, 18f)
+        )
 
         val preEq = dp.getPreEqByChannelIndex(ch)
         preEq.isEnabled = true
@@ -99,7 +106,7 @@ class AudioDspEngine(
         preEq.getBand(1).apply {
             isEnabled = s.subEnabled
             cutoffFrequency = s.subFreqHz.coerceIn(35f, 220f)
-            gain = if (s.subEnabled) s.subBoostDb.coerceIn(-6f, 18f) else 0f
+            gain = if (s.subEnabled) (s.subBoostDb + s.subLevelDb).coerceIn(-24f, 18f) else 0f
         }
         preEq.getBand(2).apply {
             isEnabled = false
@@ -120,30 +127,49 @@ class AudioDspEngine(
         dp.setPreEqByChannelIndex(ch, preEq)
 
         val postEq = dp.getPostEqByChannelIndex(ch)
-        postEq.isEnabled = s.eqEnabled
+        postEq.isEnabled = s.eqEnabled || s.exciterEnabled
         for (band in eqFrequencies.indices) {
             postEq.getBand(band).apply {
-                isEnabled = s.eqEnabled && s.eqBandEnabled.getOrElse(band) { true }
+                val eqBandOn = s.eqEnabled && s.eqBandEnabled.getOrElse(band) { true }
+                val exciterBandOn = s.exciterEnabled && eqFrequencies[band] >= s.exciterFreqHz
+                isEnabled = eqBandOn || exciterBandOn
                 cutoffFrequency = eqFrequencies[band]
-                gain = if (isEnabled) s.eqGainsDb.getOrElse(band) { 0f }.coerceIn(-12f, 12f) else 0f
+                val eqGain = if (eqBandOn) s.eqGainsDb.getOrElse(band) { 0f } else 0f
+                val exciterBoost = if (exciterBandOn) {
+                    s.exciterGainDb
+                } else {
+                    0f
+                }
+                gain = (eqGain + exciterBoost).coerceIn(-12f, 12f)
             }
         }
         dp.setPostEqByChannelIndex(ch, postEq)
 
         val mbc = dp.getMbcByChannelIndex(ch)
-        mbc.isEnabled = s.compEnabled
+        val dynamicsEnabled = s.compEnabled || s.gateEnabled || s.subEnabled || s.saturatorEnabled
+        mbc.isEnabled = dynamicsEnabled
         val cutoffs = floatArrayOf(220f, 3200f, 20000f)
         for (b in 0 until mbcBandCount) {
             mbc.getBand(b).apply {
-                isEnabled = s.compEnabled
+                isEnabled = dynamicsEnabled
                 cutoffFrequency = cutoffs[b]
-                threshold = s.compThresholdDb.coerceIn(-40f, 0f)
-                ratio = s.compRatio.coerceIn(1f, 12f)
+                val drive = if (s.saturatorEnabled) s.saturatorDriveDb.coerceIn(0f, 18f) else 0f
+                preGain = when {
+                    b == 0 && s.subEnabled -> s.subDriveDb.coerceIn(0f, 18f)
+                    s.saturatorEnabled -> drive
+                    else -> 0f
+                }
+                threshold = if (s.compEnabled) s.compThresholdDb.coerceIn(-40f, 0f) else -24f
+                ratio = when {
+                    s.compEnabled -> s.compRatio.coerceIn(1f, 12f)
+                    s.saturatorEnabled -> 2.5f
+                    else -> 1f
+                }
                 postGain = 0f
-                attackTime = 8f
-                releaseTime = 120f
+                attackTime = s.compAttackMs.coerceIn(1f, 100f)
+                releaseTime = s.compReleaseMs.coerceIn(20f, 600f)
                 kneeWidth = 6f
-                noiseGateThreshold = -70f
+                noiseGateThreshold = if (s.gateEnabled) s.gateThresholdDb.coerceIn(-120f, 0f) else -120f
                 expanderRatio = 1f
             }
         }
