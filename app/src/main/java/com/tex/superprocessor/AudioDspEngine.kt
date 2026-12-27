@@ -100,7 +100,6 @@ class AudioDspEngine(
     private fun applyChannel(dp: DynamicsProcessing, ch: Int, s: ChannelState) {
         dp.setInputGainbyChannel(ch, if (s.mute) -96f else s.gainDb.coerceIn(-24f, 15f))
 
-        // PreEQ mati neng device iki, kabeh dipindah PostEQ
         val preEq = dp.getPreEqByChannelIndex(ch)
         preEq.isEnabled = false
         dp.setPreEqByChannelIndex(ch, preEq)
@@ -115,7 +114,7 @@ class AudioDspEngine(
             }
             if (s.subEnabled) {
                 val d = abs(log2(freq / s.subFreqHz.coerceIn(35f, 220f)))
-                g += (s.subBoostDb + s.subDriveDb).coerceIn(-6f, 24f) * max(0f, 1f - d / 1.5f)
+                g += (s.subBoostDb + s.subDriveDb).coerceIn(-6f, 18f) * max(0f, 1f - d / 1.5f)
             }
             if (s.midEnabled) {
                 val d = abs(log2(freq / s.midFreqHz.coerceIn(150f, 8000f)))
@@ -123,15 +122,15 @@ class AudioDspEngine(
                 g += s.midGainDb.coerceIn(-12f, 12f) * max(0f, 1f - d / width)
             }
             if (s.filterEnabled && s.hpfHz > 20f && freq < s.hpfHz) {
-                g -= (24f * log2(s.hpfHz / freq)).coerceAtMost(36f)
+                g -= (18f * log2(s.hpfHz / freq)).coerceAtMost(15f)
             }
             if (s.filterEnabled && s.lpfHz < 20000f && freq > s.lpfHz) {
-                g -= (24f * log2(freq / s.lpfHz)).coerceAtMost(36f)
+                g -= (18f * log2(freq / s.lpfHz)).coerceAtMost(15f)
             }
             postEq.getBand(band).apply {
                 isEnabled = true
                 cutoffFrequency = freq
-                gain = g.coerceIn(-36f, 24f)
+                gain = g.coerceIn(-15f, 15f)
             }
         }
         dp.setPostEqByChannelIndex(ch, postEq)
