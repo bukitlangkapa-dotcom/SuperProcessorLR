@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Pro DLMS V9.8.2 FIX URUTAN</title>
+<style>
+  :root { --bg:#090b0f; --panel:#131720; --card:#0c0f15; --border:#262f3f; --cyan:#00d2ff; --green:#00ff88; --orange:#ffa502; --red:#ff4757; --purple:#a55eea; --text:#f1f5f9; --muted:#94a3b8; }
+  *{box-sizing:border-box;font-family:system-ui,sans-serif;max-width:100%}
+  html,body{margin:0;padding:3px;background:var(--bg);color:var(--text);width:100%;overflow-x:hidden}
+  .app{width:100%;max-width:100%;margin:0 auto;display:flex;flex-direction:column;gap:4px;overflow:hidden}
+  .rack{background:var(--panel);border:1px solid var(--border);border-radius:5px;padding:5px;width:100%;overflow:hidden}
+  .row{display:flex;gap:4px;align-items:center;flex-wrap:wrap;width:100%}
+  .grow{flex:1;min-width:90px}
+  .btn{background:#222a38;color:var(--text);border:1px solid #3c485e;padding:3px 5px;border-radius:3px;font-size:10px;font-weight:700;cursor:pointer;white-space:nowrap}
+  .btn:active{transform:scale(.96)}
+  .btn-green{background:var(--green);color:#000;border-color:var(--green)}
+  .btn-cyan{background:var(--cyan);color:#000;border-color:var(--cyan)}
+  .btn-orange{background:var(--orange);color:#000;border-color:var(--orange)}
+  .btn-red{background:var(--red);color:#fff;border-color:var(--red)}
+  select,input[type="text"]{background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:3px;padding:3px 5px;font-size:10px;min-width:0}
+  .flow{font-size:9px;color:var(--muted);background:#0c0f15;border:1px dashed #262f3f;border-radius:4px;padding:3px 5px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .flow b{color:var(--green)}
+  .grid-2{display:grid;grid-template-columns:1fr 1fr;gap:4px;width:100%}
+  @media(max-width:780px){.grid-2{grid-template-columns:1fr}}
+  .ch-box{background:var(--card);border:1px solid var(--border);border-radius:4px;padding:4px 5px;width:100%;overflow:hidden}
+  .ch-box.muted{opacity:.45;border-color:var(--red)}
+  .ch-head{display:flex;justify-content:space-between;align-items:center;gap:3px;font-size:10px;font-weight:800;color:var(--orange);margin-bottom:3px;border-bottom:1px dashed #222a38;padding-bottom:2px;flex-wrap:wrap}
+  .eq-10{display:grid;grid-template-columns:repeat(10,1fr);gap:1px;width:100%;align-items:center}
+  .band{display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%;min-width:0}
+  .band-v{font-size:8.5px;font-family:monospace;color:var(--green);font-weight:700;line-height:1;margin-bottom:2px}
+  .v-eq{writing-mode:vertical-lr;direction:rtl;-webkit-appearance:slider-vertical;appearance:slider-vertical;width:16px;height:62px;margin:0;padding:0;cursor:pointer;touch-action:none;accent-color:var(--cyan)}
+  .band-f{font-size:8px;color:var(--muted);font-weight:700;line-height:1;margin-top:2px}
+  .ctrl-3{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;width:100%;margin-top:3px}
+  .ctrl-card{background:#141923;border:1px solid #242d3d;border-radius:3px;padding:3px;text-align:center;touch-action:none;min-width:0;overflow:hidden}
+  .ctrl-card label{display:block;font-size:8px;color:var(--muted);font-weight:700;text-transform:uppercase;line-height:1.1}
+  .ctrl-card span{display:block;font-size:8.5px;font-family:monospace;color:var(--green);font-weight:700}
+  .ctrl-card input[type="range"]{width:100%;height:14px;margin:1px 0;touch-action:none;cursor:pointer;accent-color:var(--cyan)}
+  .vu-line{display:flex;align-items:center;gap:4px;font-size:9px;font-weight:800;color:var(--cyan);margin-top:3px}
+  .leds{display:grid;grid-template-columns:repeat(16,1fr);gap:2px;flex:1}
+  .led{height:7px;border-radius:1px;background:#1d2432}
+  .led.g{background:var(--green)}
+  .led.y{background:var(--orange)}
+  .led.r{background:var(--red)}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <div class="rack">
+    <div class="row">
+      <b class="grow" style="font-size:11px;color:var(--cyan)">Pro DLMS V9.8.2 FIX URUTAN</b>
+      <button id="btnDsp" class="btn btn-green">DSP: Active</button>
+      <button id="btnLink" class="btn">SPLIT L/R</button>
+    </div>
+    <div class="flow">
+      ALUR BENER V9.8.2: <b>SESSION 0 (Berkas / YouTube / Facebook) &rarr; AUTO LEVEL &rarr; EQ &rarr; XOVER + SUB (paralel teko EQ) &rarr; MASTER &rarr; LIMITER &rarr; SPEAKER</b> &bull; OFF = BYPASS
+    </div>
+    <div class="row" style="margin-top:4px">
+      <b style="font-size:9.5px;color:var(--orange)">PRESET:</b>
+      <select id="presetSel" class="grow"></select>
+      <input id="presetName" type="text" placeholder="Nama preset..." style="width:92px">
+      <button id="btnSavePreset" class="btn btn-cyan">SIMPAN</button>
+      <button id="btnDelPreset" class="btn btn-red">HAPUS</button>
+    </div>
+    <div class="row" style="margin-top:4px">
+      <button id="btnLim" class="btn btn-green">LIM: ON</button>
+      <button id="btnAuto" class="btn btn-green">AUTO LEVEL: ON</button>
+      <button id="btnMasterMute" class="btn">MUTE</button>
+    </div>
+    <div class="ctrl-3">
+      <div class="ctrl-card">
+        <label>Thr</label>
+        <input id="limThr" type="range" min="-20" max="0" step="0.5" value="-3">
+        <span id="limThrVal">-3.0dB</span>
+      </div>
+      <div class="ctrl-card">
+        <label>Vol</label>
+        <input id="masterVol" type="range" min="0" max="150" step="1" value="100">
+        <span id="masterVolVal">100%</span>
+      </div>
+      <div class="ctrl-card">
+        <label>AUTO</label>
+        <input id="autoAmt" type="range" min="0" max="100" step="1" value="100">
+        <span id="autoAmtVal">100%</span>
+      </div>
+    </div>
+    <div class="vu-line"><span>OUT L</span><div id="vuL" class="leds"></div></div>
+    <div class="vu-line"><span>OUT R</span><div id="vuR" class="leds"></div></div>
+  </div>
+
+  <div class="rack">
+    <div class="row" style="margin-bottom:3px">
+      <b class="grow" style="font-size:10px;color:var(--cyan)">1&#65039;&#8419; EQ - Beneri Suara</b>
+      <button id="btnEqOn" class="btn btn-green">EQ: ON</button>
+      <button id="btnRstL" class="btn">RST L</button>
+      <button id="btnRstR" class="btn">RST R</button>
+    </div>
+    <div class="grid-2" id="eqWrap"></div>
+  </div>
+
+  <div class="rack">
+    <div class="row" style="margin-bottom:3px">
+      <b class="grow" style="font-size:10px;color:var(--cyan)">2&#65039;&#8419; CROSSOVER - Misah Frekuensi</b>
+      <button id="btnXoverOn" class="btn btn-green">XOVER: ON</button>
+    </div>
+    <div class="grid-2" id="xoverWrap"></div>
+  </div>
+
+  <div class="rack">
+    <div class="row" style="margin-bottom:3px">
+      <b class="grow" style="font-size:10px;color:var(--cyan)">3&#65039;&#8419; SUB - Mung LOW teko EQ (ora ke-potong XOVER)</b>
+      <button id="btnSubOn" class="btn btn-green">SUB: ON</button>
+    </div>
+    <div class="grid-2" id="subWrap"></div>
+  </div>
+
+</div>
+
+<script>
+  const FREQS = ["31","62","125","250","500","1k","2k","4k","8k","16k"];
+  const STORE_KEY = "dlms_v982_state";
+  const PRESET_KEY = "dlms_v982_presets";
+  const dsp = window.AndroidDSP;
+
+  function makeChannel() {
+    return {
+      eqPhase: 0, eqOn: true, eqMute: false, eq: Array(10).fill(0),
+      xoPhase: 0, xoOn: true, xoMute: false, hpf: 90, lpf: 20000, xoGain: 100,
+      subPhase: 0, subOn: true, subMute: false, subHpf: 28, subLpf: 90,
+      subVol: 120, deepHz: 42, deepGain: 8, punchHz: 68, punchGain: 6
+    };
+  }
+
+  let state = JSON.parse(localStorage.getItem(STORE_KEY) || "null") || {
+    dsp: true, link: false, limOn: true, autoOn: true, masterMute: false,
+    thr: -3, vol: 100, autoPct: 100, eqOn: true, xoverOn: true, subOn: true,
+    L: makeChannel(), R: makeChannel()
+  };
+
+  function save() {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) {}
+  }
+
+  function pushAll() {
+    save();
+    if (!dsp) return;
+    if (dsp.applyDlmsJson) {
+      dsp.applyDlmsJson(JSON.stringify(state));
+      return;
+    }
+    dsp.setMaster && dsp.setMaster(state.dsp && !state.masterMute);
+    dsp.setLink && dsp.setLink(state.link);
+    dsp.setToggle && dsp.setToggle("eq", state.eqOn);
+    dsp.setToggle && dsp.setToggle("filter", state.xoverOn);
+    dsp.setToggle && dsp.setToggle("sub", state.subOn);
+    dsp.setToggle && dsp.setToggle("limiter", state.limOn);
+    dsp.setLimiter && dsp.setLimiter(state.thr);
+    ["L", "R"].forEach(c => {
+      const ch = state[c];
+      dsp.setMute && dsp.setMute(c, state.masterMute || (ch.eqMute && ch.xoMute && ch.subMute));
+      ch.eq.forEach((v, i) => dsp.setEq && dsp.setEq(c, i, ch.eqOn && !ch.eqMute ? v : 0));
+      const gainDb = ((state.vol / 100) * (ch.xoGain / 100) - 1) * 12;
+      const subGain = ch.subOn && !ch.subMute ? ((ch.deepGain + ch.punchGain) * 0.5) * (ch.subVol / 100) : 0;
+      const hpf = ch.xoOn && !ch.xoMute ? ch.hpf : 25;
+      const lpf = ch.xoOn && !ch.xoMute ? ch.lpf : 20000;
+      dsp.setChannelParams && dsp.setChannelParams(c, gainDb, ch.subLpf, subGain, hpf, lpf);
+    });
+  }
+
+  function buildVu(id) {
+    const el = document.getElementById(id);
+    for (let i = 0; i < 16; i++) {
+      const d = document.createElement("div");
+      d.className = "led";
+      el.appendChild(d);
+    }
+  }
+  buildVu("vuL"); buildVu("vuR");
+
+  function drawVu(id, level) {
+    const n = Math.round(Math.max(0, Math.min(1, level)) * 16);
+    const leds = document.getElementById(id).children;
+    for (let i = 0; i < 16; i++) {
+      leds[i].className = "led" + (i < n ? (i >= 13 ? " r" : i >= 10 ? " y" : " g") : "");
+    }
+  }
+  window.onAndroidVu = (l, r) => { drawVu("vuL", l); drawVu("vuR", r); };
+
+  function makeToggleBtn(text, active, clsOn, onClick) {
+    const b = document.createElement("button");
+    b.className = "btn " + (active ? clsOn : "");
+    b.textContent = text;
+    b.onclick = onClick;
+    return b;
+  }
+
+  function renderEq() {
