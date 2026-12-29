@@ -1,4 +1,4 @@
-package com.tex.superprocessor
+package com.memek.superprocessor
 
 import android.content.Context
 import android.media.AudioDeviceInfo
