@@ -1,185 +1,170 @@
-package com.memek.superprocessor
+package com.tex.superprocessor
 
-import android.content.Context
-import android.media.AudioDeviceInfo
-import android.media.AudioManager
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Visualizer
 import kotlin.math.abs
-import kotlin.math.log10
-import kotlin.math.log2
 import kotlin.math.max
-import kotlin.math.sqrt
+import kotlin.math.min
 
-class AudioDspEngine(
-    context: Context,
-    private val onVuUpdate: (leftNorm: Float, rightNorm: Float, routeLabel: String) -> Unit
-) {
-    private val processors = mutableMapOf<Int, DynamicsProcessing>()
-    private var visualizer: Visualizer? = null
-    private var lastState: ProcessorState? = null
-    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+class AudioDspEngine(private val onVuUpdate: (Float, Float) -> Unit) {
 
-    private val preEqBandCount = 6
-    private val graphicEqBandCount = 10
-    private val mbcBandCount = 3
-    private val eqFrequencies = floatArrayOf(31f, 63f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
-
-    fun start(sessionId: Int = 0) {
-        attachSession(sessionId, "global")
-        startVisualizer(0)
+    companion object {
+        val EQ_FREQS = floatArrayOf(
+            31f, 62f, 125f, 250f, 500f,
+            1000f, 2000f, 4000f, 8000f, 16000f
+        )
     }
 
-    fun attachSession(sessionId: Int, pkg: String? = null) {
-        if (processors.containsKey(sessionId)) return
+    private var dp: DynamicsProcessing? = null
+    private var visualizer: Visualizer? = null
+
+    var masterEnabled = true
+    var linkMode = false
+    var muteL = false
+    var muteR = false
+    var eqEnabled = true
+    var subEnabled = true
+    var filterEnabled = true
+    var limiterEnabled = true
+
+    val eqL = FloatArray(10) { 0f }
+    val eqR = FloatArray(10) { 0f }
+
+    var subFreqL = 90f
+    var subGainL = 0f
+    var subFreqR = 90f
+    var subGainR = 0f
+
+    var hpfL = 25f
+    var lpfL = 20000f
+    var hpfR = 25f
+    var lpfR = 20000f
+
+    var gainDbL = 0f
+    var gainDbR = 0f
+    var limiterThresholdDb = -3.0f
+
+    fun start() {
+        stop()
         val config = DynamicsProcessing.Config.Builder(
             DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
             2,
-            true, preEqBandCount,
-            true, mbcBandCount,
-            true, graphicEqBandCount,
+            true, 10,
+            false, 0,
+            true, 10,
             true
-        ).setPreferredFrameDuration(40f).build()
+        )
+            .setPreferredFrameDuration(10.0f)
+            .build()
 
-        val dp = runCatching {
-            DynamicsProcessing(1000, sessionId, config).apply { enabled = true }
-        }.getOrNull() ?: return
-
-        processors[sessionId] = dp
-        lastState?.let { applyTo(dp, it) }
+        dp = DynamicsProcessing(0, 0, config).apply {
+            enabled = masterEnabled
+        }
+        applyAll()
+        startVisualizer()
     }
 
-    fun detachSession(sessionId: Int) {
-        if (sessionId == 0) return
-        processors.remove(sessionId)?.let { runCatching { it.release() } }
-    }
-
-    private fun startVisualizer(sessionId: Int) {
-        runCatching { visualizer?.release() }
-        visualizer = runCatching {
-            Visualizer(sessionId).apply {
-                captureSize = Visualizer.getCaptureSizeRange()[1].coerceAtMost(1024)
+    private fun startVisualizer() {
+        runCatching {
+            val size = Visualizer.getCaptureSizeRange()[0].coerceAtLeast(128)
+            visualizer = Visualizer(0).apply {
+                captureSize = size
                 setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
-                    override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) {
+                    override fun onWaveFormDataCapture(
+                        vis: Visualizer?,
+                        waveform: ByteArray?,
+                        samplingRate: Int
+                    ) {
                         if (waveform == null || waveform.isEmpty()) return
-                        var sumL = 0.0; var sumR = 0.0; var count = 0; var i = 0
-                        while (i + 1 < waveform.size) {
-                            val sL = ((waveform[i].toInt() and 0xFF) - 128) / 128f
-                            val sR = ((waveform[i + 1].toInt() and 0xFF) - 128) / 128f
-                            sumL += sL * sL; sumR += sR * sR; count++; i += 2
+                        var peakL = 0f
+                        var peakR = 0f
+                        for (i in waveform.indices) {
+                            val sample = abs((waveform[i].toInt() and 0xFF) - 128) / 128f
+                            if (i % 2 == 0) {
+                                if (sample > peakL) peakL = sample
+                            } else {
+                                if (sample > peakR) peakR = sample
+                            }
                         }
-                        if (count > 0) {
-                            onVuUpdate(
-                                rmsToNorm(sqrt(sumL / count).toFloat()),
-                                rmsToNorm(sqrt(sumR / count).toFloat()),
-                                currentOutputRoute()
-                            )
-                        }
+                        val outL = if (muteL) 0f else min(1f, peakL * 1.4f)
+                        val outR = if (muteR) 0f else min(1f, peakR * 1.4f)
+                        onVuUpdate(outL, outR)
                     }
-                    override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, rate: Int) = Unit
+
+                    override fun onFftDataCapture(
+                        vis: Visualizer?,
+                        fft: ByteArray?,
+                        samplingRate: Int
+                    ) = Unit
                 }, Visualizer.getMaxCaptureRate() / 2, true, false)
                 enabled = true
             }
-        }.getOrNull()
-    }
-
-    fun applyState(state: ProcessorState) {
-        lastState = state
-        processors.values.forEach { applyTo(it, state) }
-    }
-
-    private fun applyTo(processor: DynamicsProcessing, state: ProcessorState) {
-        runCatching {
-            processor.enabled = !state.masterBypass
-            if (state.masterBypass) return
-            applyChannel(processor, 0, state.left)
-            applyChannel(processor, 1, if (state.linkChannels) state.left else state.right)
         }
     }
 
-    private fun applyChannel(dp: DynamicsProcessing, ch: Int, s: ChannelState) {
-        dp.setInputGainbyChannel(ch, if (s.mute) -96f else s.gainDb.coerceIn(-24f, 15f))
+    fun applyAll() {
+        val engine = dp ?: return
+        engine.enabled = masterEnabled
 
-        val preEq = dp.getPreEqByChannelIndex(ch)
-        preEq.isEnabled = false
-        dp.setPreEqByChannelIndex(ch, preEq)
+        for (ch in 0..1) {
+            val isLeft = ch == 0
+            val useLeft = isLeft || linkMode
+            val isMuted = if (isLeft) muteL else muteR
+            val bands = if (useLeft) eqL else eqR
+            val subFreq = if (useLeft) subFreqL else subFreqR
+            val subGain = if (useLeft) subGainL else subGainR
+            val hpf = if (useLeft) hpfL else hpfR
+            val lpf = if (useLeft) lpfL else lpfR
+            val chGain = if (isMuted) -60f else (if (useLeft) gainDbL else gainDbR)
 
-        val postEq = dp.getPostEqByChannelIndex(ch)
-        postEq.isEnabled = s.eqEnabled || s.filterEnabled || s.subEnabled || s.midEnabled
-        for (band in eqFrequencies.indices) {
-            val freq = eqFrequencies[band]
-            var g = 0f
-            if (s.eqEnabled && s.eqBandEnabled.getOrElse(band) { true }) {
-                g += s.eqGainsDb.getOrElse(band) { 0f }.coerceIn(-12f, 12f)
+            engine.setInputGainbyChannel(ch, chGain.coerceIn(-60f, 12f))
+
+            val preEq = engine.getPreEqByChannelIndex(ch)
+            preEq.isEnabled = eqEnabled
+            for (i in 0 until 10) {
+                val band = preEq.getBand(i)
+                band.isEnabled = eqEnabled
+                band.cutoffFrequency = EQ_FREQS[i]
+                band.gain = bands[i].coerceIn(-15f, 15f)
+                preEq.setBand(i, band)
             }
-            if (s.subEnabled) {
-                val d = abs(log2(freq / s.subFreqHz.coerceIn(35f, 220f)))
-                g += (s.subBoostDb + s.subDriveDb).coerceIn(-6f, 18f) * max(0f, 1f - d / 1.5f)
+            engine.setPreEqByChannelIndex(ch, preEq)
+
+            val postEq = engine.getPostEqByChannelIndex(ch)
+            postEq.isEnabled = subEnabled || filterEnabled
+            for (i in 0 until 10) {
+                val freq = EQ_FREQS[i]
+                var gain = 0f
+                if (subEnabled && freq <= subFreq * 1.35f) {
+                    gain += subGain
+                }
+                if (filterEnabled) {
+                    if (freq < hpf) gain -= 18f
+                    if (freq > lpf) gain -= 18f
+                }
+                val band = postEq.getBand(i)
+                band.isEnabled = true
+                band.cutoffFrequency = freq
+                band.gain = gain.coerceIn(-24f, 15f)
+                postEq.setBand(i, band)
             }
-            if (s.midEnabled) {
-                val d = abs(log2(freq / s.midFreqHz.coerceIn(150f, 8000f)))
-                val width = (1.5f / s.midQ.coerceIn(0.3f, 8f)).coerceIn(0.3f, 3f)
-                g += s.midGainDb.coerceIn(-12f, 12f) * max(0f, 1f - d / width)
-            }
-            if (s.filterEnabled && s.hpfHz > 20f && freq < s.hpfHz) {
-                g -= (18f * log2(s.hpfHz / freq)).coerceAtMost(15f)
-            }
-            if (s.filterEnabled && s.lpfHz < 20000f && freq > s.lpfHz) {
-                g -= (18f * log2(freq / s.lpfHz)).coerceAtMost(15f)
-            }
-            postEq.getBand(band).apply {
-                isEnabled = true
-                cutoffFrequency = freq
-                gain = g.coerceIn(-15f, 15f)
-            }
+            engine.setPostEqByChannelIndex(ch, postEq)
+
+            val limiter = engine.getLimiterByChannelIndex(ch)
+            limiter.isEnabled = limiterEnabled
+            limiter.threshold = max(-20f, min(0f, limiterThresholdDb))
+            limiter.ratio = 10f
+            limiter.attackTime = 2f
+            limiter.releaseTime = 60f
+            limiter.postGain = 0f
+            engine.setLimiterByChannelIndex(ch, limiter)
         }
-        dp.setPostEqByChannelIndex(ch, postEq)
-
-        val mbc = dp.getMbcByChannelIndex(ch)
-        mbc.isEnabled = s.compEnabled
-        val cutoffs = floatArrayOf(220f, 3200f, 20000f)
-        for (b in 0 until mbcBandCount) {
-            mbc.getBand(b).apply {
-                isEnabled = s.compEnabled
-                cutoffFrequency = cutoffs[b]
-                threshold = s.compThresholdDb.coerceIn(-40f, 0f)
-                ratio = s.compRatio.coerceIn(1f, 12f)
-                postGain = 0f; attackTime = 8f; releaseTime = 120f
-                kneeWidth = 6f; noiseGateThreshold = -70f; expanderRatio = 1f
-            }
-        }
-        dp.setMbcByChannelIndex(ch, mbc)
-
-        val limiter = dp.getLimiterByChannelIndex(ch)
-        limiter.apply {
-            isEnabled = s.limiterEnabled
-            threshold = s.limiterThresholdDb.coerceIn(-24f, 0f)
-            ratio = 20f; attackTime = 1.5f
-            releaseTime = s.limiterReleaseMs.coerceIn(10f, 500f)
-            postGain = s.limiterDriveDb.coerceIn(-12f, 18f)
-            linkGroup = if (s.limiterEnabled) ch else -1
-        }
-        dp.setLimiterByChannelIndex(ch, limiter)
-    }
-
-    private fun currentOutputRoute(): String {
-        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        return when {
-            outputs.any { it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET } -> "USB DAC"
-            outputs.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET } -> "Bluetooth"
-            outputs.any { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES } -> "Headset Kabel"
-            else -> "Speaker HP"
-        }
-    }
-
-    private fun rmsToNorm(rms: Float): Float {
-        val db = 20f * log10(max(abs(rms), 1e-4f))
-        return ((db + 48f) / 48f).coerceIn(0f, 1f)
     }
 
     fun stop() {
-        runCatching { visualizer?.release() }; visualizer = null
-        processors.values.forEach { runCatching { it.release() } }
-        processors.clear()
+        runCatching { visualizer?.enabled = false; visualizer?.release() }
+        visualizer = null
+        runCatching { dp?.enabled = false; dp?.release() }
+        dp = null
     }
 }
