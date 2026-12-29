@@ -5,47 +5,28 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.net.Uri
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.webkit.JavascriptInterface
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
-import android.webkit.WebSettings
 import android.webkit.WebView
-import android.webkit.WebViewClient
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import org.json.JSONObject
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
+
     private lateinit var webView: WebView
     private var dspService: AudioDspService? = null
-    private var fileCallback: ValueCallback<Array<Uri>>? = null
-    private val state = ProcessorState()
-    private var nativeDspActive = true
 
-    private val permLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { startAndBindDsp() }
-
-    private val fileChooserLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
-        fileCallback?.onReceiveValue(uris)
-        fileCallback = null
-    }
-
-    private val connection = object : ServiceConnection {
+    private val conn = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            val svc = (service as AudioDspService.LocalBinder).getService()
-            dspService = svc
-            applyNativeState()
-            svc.onVuListener = { l, r, route ->
-                val safeRoute = JSONObject.quote(route)
+            val s = (service as AudioDspService.LocalBinder).getService()
+            dspService = s
+            s.vuListener = { l, r ->
                 runOnUiThread {
-                    webView.evaluateJavascript("window.onAndroidVu($l, $r, $safeRoute);", null)
+                    webView.evaluateJavascript("window.onAndroidVu && window.onAndroidVu($l, $r);", null)
                 }
             }
         }
@@ -57,115 +38,109 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestAudioPermissions()
 
-        webView = WebView(this)
+        val svcIntent = Intent(this, AudioDspService::class.java)
+        ContextCompat.startForegroundService(this, svcIntent)
+        bindService(svcIntent, conn, Context.BIND_AUTO_CREATE)
+
+        webView = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            addJavascriptInterface(DspBridge(), "AndroidDSP")
+            loadUrl("file:///android_asset/index.html")
+        }
         setContentView(webView)
-        webView.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            allowFileAccess = true
-            allowContentAccess = true
-            mediaPlaybackRequiresUserGesture = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-        }
-        webView.webViewClient = WebViewClient()
-        webView.webChromeClient = object : WebChromeClient() {
-            override fun onShowFileChooser(
-                wv: WebView?,
-                callback: ValueCallback<Array<Uri>>?,
-                params: FileChooserParams?
-            ): Boolean {
-                fileCallback?.onReceiveValue(null)
-                fileCallback = callback
-                val intent = params?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                    type = "audio/*"
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                }
-                fileChooserLauncher.launch(intent)
-                return true
-            }
-        }
-
-        webView.addJavascriptInterface(object {
-            @JavascriptInterface
-            fun syncFromHtml(json: String) {
-                applyJsonToState(json)
-                runOnUiThread { applyNativeState() }
-            }
-
-            @JavascriptInterface
-            fun setNativeDspMode(active: Boolean) {
-                runOnUiThread {
-                    nativeDspActive = active
-                    applyNativeState()
-                }
-            }
-        }, "AndroidDSP")
-
-        webView.loadUrl("file:///android_asset/super-processor-lr.html")
-        permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
     }
 
-    private fun applyJsonToState(json: String) {
-        try {
-            val obj = JSONObject(json)
-            state.linkChannels = obj.optBoolean("link", false)
-            state.masterBypass = obj.optBoolean("bypass", false)
-            listOf("L" to state.left, "R" to state.right).forEach { (key, ch) ->
-                val s = obj.optJSONObject(key) ?: return@forEach
-                ch.mute = s.optBoolean("mute", false)
-                ch.invert = s.optBoolean("invert", false)
-                ch.gainDb = s.optDouble("gain", 0.0).toFloat()
-                ch.delayEnabled = s.optBoolean("delayOn", true)
-                ch.delayMs = s.optDouble("delayMs", 0.0).toFloat()
-                ch.filterEnabled = s.optBoolean("filterOn", true)
-                ch.hpfHz = s.optDouble("hpf", 20.0).toFloat()
-                ch.lpfHz = s.optDouble("lpf", 20000.0).toFloat()
-                ch.subEnabled = s.optBoolean("subOn", false)
-                ch.subFreqHz = s.optDouble("subFreq", 95.0).toFloat()
-                ch.subBoostDb = s.optDouble("subBoost", 0.0).toFloat()
-                ch.subDriveDb = s.optDouble("subDrive", 0.0).toFloat()
-                ch.midEnabled = s.optBoolean("midOn", true)
-                ch.midFreqHz = s.optDouble("midFreq", 1200.0).toFloat()
-                ch.midGainDb = s.optDouble("midGain", 0.0).toFloat()
-                ch.midQ = s.optDouble("midQ", 1.2).toFloat()
-                ch.compEnabled = s.optBoolean("compOn", true)
-                ch.compThresholdDb = s.optDouble("compThresh", -12.0).toFloat()
-                ch.compRatio = s.optDouble("compRatio", 3.0).toFloat()
-                ch.limiterEnabled = s.optBoolean("limOn", true)
-                ch.limiterDriveDb = s.optDouble("limitDrive", 0.0).toFloat()
-                ch.limiterThresholdDb = s.optDouble("limitThresh", -1.0).toFloat()
-                ch.limiterReleaseMs = s.optDouble("limitRelease", 80.0).toFloat()
-                ch.eqEnabled = s.optBoolean("eqOn", true)
-                ch.eqBandEnabled = jsonBooleanArray(s.optJSONArray("eqBandOn"), 10, true)
-                ch.eqGainsDb = jsonFloatArray(s.optJSONArray("eq"), 10)
-                ch.normalized()
-            }
-        } catch (error: Exception) {
-            android.util.Log.e("MainActivity", "Invalid processor state from UI", error)
+    private fun requestAudioPermissions() {
+        val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= 33) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val missing = perms.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, missing.toTypedArray(), 10)
         }
     }
 
-    private fun jsonFloatArray(array: org.json.JSONArray?, size: Int): FloatArray =
-        FloatArray(size) { index -> array?.optDouble(index, 0.0)?.toFloat() ?: 0f }
+    inner class DspBridge {
+        @JavascriptInterface
+        fun setMaster(enabled: Boolean) {
+            dspService?.engine?.apply { masterEnabled = enabled; applyAll() }
+        }
 
-    private fun jsonBooleanArray(array: org.json.JSONArray?, size: Int, default: Boolean): BooleanArray =
-        BooleanArray(size) { index -> array?.optBoolean(index, default) ?: default }
+        @JavascriptInterface
+        fun setLink(enabled: Boolean) {
+            dspService?.engine?.apply { linkMode = enabled; applyAll() }
+        }
 
-    private fun applyNativeState() {
-        val nativeState = state.copy(masterBypass = state.masterBypass || !nativeDspActive)
-        dspService?.engine?.applyState(nativeState)
-    }
+        @JavascriptInterface
+        fun setMute(ch: String, muted: Boolean) {
+            val e = dspService?.engine ?: return
+            if (ch == "L") e.muteL = muted else e.muteR = muted
+            e.applyAll()
+        }
 
-    private fun startAndBindDsp() {
-        val intent = Intent(this, AudioDspService::class.java)
-        startForegroundService(intent)
-        bindService(intent, connection, Context.BIND_AUTO_CREATE)
+        @JavascriptInterface
+        fun setToggle(module: String, enabled: Boolean) {
+            val e = dspService?.engine ?: return
+            when (module) {
+                "eq" -> e.eqEnabled = enabled
+                "sub" -> e.subEnabled = enabled
+                "filter" -> e.filterEnabled = enabled
+                "limiter" -> e.limiterEnabled = enabled
+            }
+            e.applyAll()
+        }
+
+        @JavascriptInterface
+        fun setEq(ch: String, idx: Int, gainDb: Float) {
+            val e = dspService?.engine ?: return
+            if (idx !in 0..9) return
+            if (ch == "L") e.eqL[idx] = gainDb else e.eqR[idx] = gainDb
+            e.applyAll()
+        }
+
+        @JavascriptInterface
+        fun setChannelParams(
+            ch: String,
+            gainDb: Float,
+            subFreq: Float,
+            subGain: Float,
+            hpf: Float,
+            lpf: Float
+        ) {
+            val e = dspService?.engine ?: return
+            if (ch == "L") {
+                e.gainDbL = gainDb
+                e.subFreqL = subFreq
+                e.subGainL = subGain
+                e.hpfL = hpf
+                e.lpfL = lpf
+            } else {
+                e.gainDbR = gainDb
+                e.subFreqR = subFreq
+                e.subGainR = subGain
+                e.hpfR = hpf
+                e.lpfR = lpf
+            }
+            e.applyAll()
+        }
+
+        @JavascriptInterface
+        fun setLimiter(thresholdDb: Float) {
+            dspService?.engine?.apply {
+                limiterThresholdDb = thresholdDb
+                applyAll()
+            }
+        }
     }
 
     override fun onDestroy() {
-        webView.destroy()
-        runCatching { unbindService(connection) }
+        runCatching { unbindService(conn) }
         super.onDestroy()
     }
 }
